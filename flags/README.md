@@ -1,6 +1,10 @@
+
+NOTE: Already migrated to https://github.com/xhd2015/less-flags
+
 # Flags Package
 
 A fluent flag parsing library for Go that supports chaining and various data types.
+
 
 # Installation
 ```sh

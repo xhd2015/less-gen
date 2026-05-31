@@ -1,3 +1,5 @@
+github.com/xhd2015/less-flags v1.0.0 h1:ay8YG0WSXn59CAwBYUcAsq7l+mUwDEMUqaW/Fy0ZoCM=
+github.com/xhd2015/less-flags v1.0.0/go.mod h1:HGGM7JrrfZm/RvmxBQT96jF916m9UQE8vELpejQaoIo=
 github.com/xhd2015/xgo v1.0.49-0.20240916074001-40aa40fc7623 h1:KyXYL31ovMvTu4+wV9iAciEc3IWYWAakZlnlzGaYuG0=
 github.com/xhd2015/xgo v1.0.49-0.20240916074001-40aa40fc7623/go.mod h1:LJxlcYSaXo/9YpsnB3yHh9NHe7BRettYCytaNGWY2BE=
 golang.org/x/mod v0.20.0 h1:utOm6MM3R3dnawAiJgn0y+xvuYRsm1RKM/4giyfDgV0=
