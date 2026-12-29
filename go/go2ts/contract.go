@@ -26,6 +26,7 @@ type contractRoute struct {
 	pattern  string
 	request  string
 	response string
+	refs     map[string]bool
 }
 
 type scalarContractField struct {
@@ -37,6 +38,24 @@ type scalarContractField struct {
 // Bindable / RequestTransparent conventions and returns generated TypeScript
 // containing the referenced type declarations plus an ApiContract interface.
 func GenerateContract(cfg Config) (string, error) {
+	data, err := buildContract(cfg)
+	if err != nil {
+		return "", err
+	}
+	code := data.b.renderTS()
+	if !strings.HasSuffix(code, "\n") {
+		code += "\n"
+	}
+	code += renderApiContract(data.routes)
+	return code, nil
+}
+
+type contractData struct {
+	b      *builder
+	routes []contractRoute
+}
+
+func buildContract(cfg Config) (*contractData, error) {
 	if cfg.Dir == "" {
 		cfg.Dir = "."
 	}
@@ -46,36 +65,31 @@ func GenerateContract(cfg Config) (string, error) {
 	}
 	loaded, err := load.Load(cfg.Dir, patterns...)
 	if err != nil {
-		return "", fmt.Errorf("go2ts: load packages: %w", err)
+		return nil, fmt.Errorf("go2ts: load packages: %w", err)
 	}
 	pkgs := collectPackageGraph(loaded.Packages)
 	bindable, err := findUniqueInterface(pkgs, bindableName)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	transparent, err := findUniqueInterface(pkgs, requestTransparentName)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	handlerFunc, err := findUniqueFunc(pkgs, httpApiHandlerName)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	b := newBuilder(cfg, loaded)
 	b.reserveTypeNames("ApiContract", "ApiRoute", "ApiRequest", "ApiResponse")
 	routes, err := collectContractRoutes(loaded, b, bindable, transparent, handlerFunc)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if b.nameErr != nil {
-		return "", b.nameErr
+		return nil, b.nameErr
 	}
-	code := b.renderTS()
-	if !strings.HasSuffix(code, "\n") {
-		code += "\n"
-	}
-	code += renderApiContract(routes)
-	return code, nil
+	return &contractData{b: b, routes: routes}, nil
 }
 
 // GenerateContractFile generates an API contract file.
@@ -265,14 +279,20 @@ func contractFromCall(fset *token.FileSet, pkg *packages.Package, parents map[as
 	if !ok {
 		return contractRoute{}, fmt.Errorf("go2ts: %s: handler %s is not a function", pos, handler.Name())
 	}
-	requestExpr, responseExpr, err := contractTypes(sig, b, bindable, transparent)
+	requestExpr, responseExpr, refs, err := contractTypes(sig, b, bindable, transparent)
 	if err != nil {
 		return contractRoute{}, fmt.Errorf("go2ts: %s: handler %s: %w", pos, handler.Name(), err)
 	}
-	return contractRoute{pattern: strings.TrimSpace(pattern), request: requestExpr, response: responseExpr}, nil
+	return contractRoute{pattern: strings.TrimSpace(pattern), request: requestExpr, response: responseExpr, refs: refs}, nil
 }
 
-func contractTypes(sig *types.Signature, b *builder, bindable, transparent *types.Interface) (string, string, error) {
+func contractTypes(sig *types.Signature, b *builder, bindable, transparent *types.Interface) (string, string, map[string]bool, error) {
+	refs := map[string]bool{}
+	mergeRefs := func(next map[string]bool) {
+		for name := range next {
+			refs[name] = true
+		}
+	}
 	var dto types.Type
 	var scalars []scalarContractField
 	seenScalars := map[string]bool{}
@@ -283,35 +303,35 @@ func contractTypes(sig *types.Signature, b *builder, bindable, transparent *type
 			continue
 		}
 		if isContextType(t) {
-			return "", "", fmt.Errorf("context.Context must be the first parameter")
+			return "", "", nil, fmt.Errorf("context.Context must be the first parameter")
 		}
 		isBindable := types.Implements(t, bindable)
 		isTransparent := types.Implements(t, transparent)
 		if isBindable && isTransparent {
-			return "", "", fmt.Errorf("parameter %d implements both Bindable and RequestTransparent", i)
+			return "", "", nil, fmt.Errorf("parameter %d implements both Bindable and RequestTransparent", i)
 		}
 		if !isBindable && !isTransparent {
-			return "", "", fmt.Errorf("parameter %d (%s) implements neither Bindable nor RequestTransparent", i, t)
+			return "", "", nil, fmt.Errorf("parameter %d (%s) implements neither Bindable nor RequestTransparent", i, t)
 		}
 		if isTransparent {
 			continue
 		}
 		if structType, ok := requestStructType(t); ok {
 			if dto != nil {
-				return "", "", fmt.Errorf("multiple Bindable request struct parameters: %s and %s", dto, structType)
+				return "", "", nil, fmt.Errorf("multiple Bindable request struct parameters: %s and %s", dto, structType)
 			}
 			dto = structType
 			continue
 		}
 		if !isScalarType(t) {
-			return "", "", fmt.Errorf("Bindable parameter %d (%s) is neither a request struct nor a scalar", i, t)
+			return "", "", nil, fmt.Errorf("Bindable parameter %d (%s) is neither a request struct nor a scalar", i, t)
 		}
 		name := param.Name()
 		if name == "" || name == "_" {
-			return "", "", fmt.Errorf("Bindable scalar parameter %d must be named", i)
+			return "", "", nil, fmt.Errorf("Bindable scalar parameter %d must be named", i)
 		}
 		if seenScalars[name] {
-			return "", "", fmt.Errorf("duplicate Bindable scalar request field %q", name)
+			return "", "", nil, fmt.Errorf("duplicate Bindable scalar request field %q", name)
 		}
 		seenScalars[name] = true
 		scalars = append(scalars, scalarContractField{name: name, typ: t})
@@ -319,19 +339,21 @@ func contractTypes(sig *types.Signature, b *builder, bindable, transparent *type
 
 	requestParts := make([]string, 0, 2)
 	if dto != nil {
-		ts, err := b.typeScript(dto)
+		ts, refsForType, err := b.typeScriptWithRefs(dto)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
+		mergeRefs(refsForType)
 		requestParts = append(requestParts, ts)
 	}
 	if len(scalars) > 0 {
 		fields := make([]string, 0, len(scalars))
 		for _, scalar := range scalars {
-			ts, err := b.typeScript(scalar.typ)
+			ts, refsForType, err := b.typeScriptWithRefs(scalar.typ)
 			if err != nil {
-				return "", "", err
+				return "", "", nil, err
 			}
+			mergeRefs(refsForType)
 			fields = append(fields, fmt.Sprintf("%s: %s", scalar.name, ts))
 		}
 		requestParts = append(requestParts, "{ "+strings.Join(fields, "; ")+" }")
@@ -349,16 +371,17 @@ func contractTypes(sig *types.Signature, b *builder, bindable, transparent *type
 		n--
 	}
 	if n > 1 {
-		return "", "", fmt.Errorf("handler must return at most one result and an optional error")
+		return "", "", nil, fmt.Errorf("handler must return at most one result and an optional error")
 	}
 	if n == 1 {
-		ts, err := b.typeScript(unwrapTopPointer(results.At(0).Type()))
+		ts, refsForType, err := b.typeScriptWithRefs(unwrapTopPointer(results.At(0).Type()))
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
+		mergeRefs(refsForType)
 		response = ts
 	}
-	return request, response, nil
+	return request, response, refs, nil
 }
 
 func (b *builder) typeScript(t types.Type) (string, error) {
@@ -370,6 +393,17 @@ func (b *builder) typeScript(t types.Type) (string, error) {
 		return "", fmt.Errorf("cannot render Go type %s", t)
 	}
 	return renderType(schema, false), nil
+}
+
+func (b *builder) typeScriptWithRefs(t types.Type) (string, map[string]bool, error) {
+	if t == nil {
+		return "void", nil, nil
+	}
+	schema := b.convertType(t)
+	if schema == nil {
+		return "", nil, fmt.Errorf("cannot render Go type %s", t)
+	}
+	return renderType(schema, false), collectTypeRefs(schema), nil
 }
 
 func routePattern(call *ast.CallExpr, parents map[ast.Node]ast.Node, info *types.Info) (string, bool) {

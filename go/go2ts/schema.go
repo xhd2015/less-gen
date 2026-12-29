@@ -59,6 +59,10 @@ type Config struct {
 	Types []string
 	// Output is used by GenerateFile. Generate returns the source instead.
 	Output string
+	// OutputDir is used by GenerateContractDir. When empty, the directory is
+	// inferred from the highest shallowest package.json in the repository:
+	// <package-dir>/src/api/generated.
+	OutputDir string
 	// Header replaces the default generated-file header.
 	Header string
 	// TypeMappings maps a Go type (for example "time.Time") to a raw

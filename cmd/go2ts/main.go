@@ -20,12 +20,14 @@ func main() {
 	dir := fs.String("dir", ".", "directory whose go.mod is used to load Go packages")
 	patterns := fs.String("patterns", "./...", "comma-separated go/packages patterns")
 	types := fs.String("types", "", "comma-separated root Go type names")
-	out := fs.String("out", "", "output TypeScript file (default stdout; use '-' for stdout)")
+	out := fs.String("out", "", "output TypeScript file (single-file mode; '-' for stdout)")
+	outDir := fs.String("out-dir", "", "output directory for split API contract files (default: infer <package>/src/api/generated)")
+	stdout := fs.Bool("stdout", false, "write generated TypeScript to stdout")
 	mapping := fs.String("mapping", "", "comma-separated Go-to-TS type mappings, e.g. time.Time=string")
 	header := fs.String("header", "", "generated file header")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: go2ts generate [OPTIONS] [patterns...]\n\n")
-		fmt.Fprintln(os.Stderr, "Without --types, scans patterns (default ./...) for the standard HttpApiHandler / Bindable / RequestTransparent conventions and generates an ApiContract.")
+		fmt.Fprintln(os.Stderr, "Without --types, scans patterns (default ./...) for the standard HttpApiHandler / Bindable / RequestTransparent conventions and generates an ApiContract. Without --out/--out-dir/--stdout it writes split files to the inferred <package>/src/api/generated directory.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -40,11 +42,28 @@ func main() {
 		patternList = splitList(strings.Join(fs.Args(), ","))
 	}
 
+	if *stdout {
+		if *out != "" || *outDir != "" {
+			fmt.Fprintln(os.Stderr, "go2ts: --stdout cannot be combined with --out or --out-dir")
+			os.Exit(2)
+		}
+		*out = "-"
+	}
+	if *out != "" && *out != "-" && *outDir != "" {
+		fmt.Fprintln(os.Stderr, "go2ts: --out and --out-dir cannot be combined")
+		os.Exit(2)
+	}
+	if *out == "-" && *outDir != "" {
+		fmt.Fprintln(os.Stderr, "go2ts: --out - and --out-dir cannot be combined")
+		os.Exit(2)
+	}
+
 	cfg := go2ts.Config{
 		Dir:          *dir,
 		Patterns:     patternList,
 		Types:        typeNames,
 		Output:       *out,
+		OutputDir:    *outDir,
 		Header:       *header,
 		TypeMappings: parseMappings(*mapping),
 	}
@@ -60,6 +79,15 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	if len(typeNames) == 0 {
+		if *outDir != "" || *out == "" {
+			if err := go2ts.GenerateContractDir(cfg); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 	var code string
 	var err error
