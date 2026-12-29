@@ -5,14 +5,20 @@ import (
 	"go/types"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xhd2015/less-gen/go/load"
 )
 
 type builder struct {
-	cfg    Config
-	loaded *load.Packages
-	defs   map[string]*namedDef
+	cfg           Config
+	loaded        *load.Packages
+	defs          map[string]*namedDef
+	tsNames       map[string]string
+	tsOwners      map[string]string
+	reservedNames map[string]bool
+	nameErr       error
 }
 
 type namedDef struct {
@@ -21,9 +27,12 @@ type namedDef struct {
 
 func newBuilder(cfg Config, loaded *load.Packages) *builder {
 	return &builder{
-		cfg:    cfg,
-		loaded: loaded,
-		defs:   make(map[string]*namedDef),
+		cfg:           cfg,
+		loaded:        loaded,
+		defs:          make(map[string]*namedDef),
+		tsNames:       make(map[string]string),
+		tsOwners:      make(map[string]string),
+		reservedNames: make(map[string]bool),
 	}
 }
 
@@ -120,7 +129,45 @@ func (b *builder) namedKey(named *types.Named) string {
 	return pkg + "." + obj.Name()
 }
 
+func tsTypeName(name string) string {
+	if name == "" {
+		return name
+	}
+	r, size := utf8.DecodeRuneInString(name)
+	return string(unicode.ToUpper(r)) + name[size:]
+}
+
+func (b *builder) reserveTypeNames(names ...string) {
+	for _, name := range names {
+		b.reservedNames[name] = true
+	}
+}
+
+func (b *builder) setNameErr(err error) {
+	if b.nameErr == nil {
+		b.nameErr = err
+	}
+}
+
+func (b *builder) tsName(named *types.Named) string {
+	key := b.namedKey(named)
+	if existing, ok := b.tsNames[key]; ok {
+		return existing
+	}
+	name := tsTypeName(named.Obj().Name())
+	if b.reservedNames[name] {
+		b.setNameErr(fmt.Errorf("go2ts: TS type name %q collides with reserved generated name (Go type %s)", name, key))
+	} else if owner, exists := b.tsOwners[name]; exists && owner != key {
+		b.setNameErr(fmt.Errorf("go2ts: TS type name collision: %q is used by %s and %s", name, owner, key))
+	} else {
+		b.tsOwners[name] = key
+	}
+	b.tsNames[key] = name
+	return name
+}
+
 func (b *builder) ensureNamed(named *types.Named) *TypeSchema {
+	b.tsName(named)
 	key := b.namedKey(named)
 	if def, ok := b.defs[key]; ok {
 		if def.schema != nil {
@@ -138,7 +185,7 @@ func (b *builder) namedRef(named *types.Named) *TypeSchema {
 	obj := named.Obj()
 	return &TypeSchema{
 		Kind:    KindNamed,
-		Name:    obj.Name(),
+		Name:    b.tsName(named),
 		Package: pkgPathOf(obj),
 		Nilable: isNilableType(named),
 	}
@@ -151,7 +198,7 @@ func (b *builder) convertNamedDefinition(named *types.Named) *TypeSchema {
 	if st, ok := named.Underlying().(*types.Struct); ok {
 		return &TypeSchema{
 			Kind:    KindStruct,
-			Name:    obj.Name(),
+			Name:    b.tsName(named),
 			Package: pkgPath,
 			Fields:  b.convertStructFields(st),
 		}
@@ -160,7 +207,7 @@ func (b *builder) convertNamedDefinition(named *types.Named) *TypeSchema {
 	under := b.convertType(named.Underlying())
 	return &TypeSchema{
 		Kind:       KindAlias,
-		Name:       obj.Name(),
+		Name:       b.tsName(named),
 		Package:    pkgPath,
 		Underlying: under,
 		Nilable:    isNilableType(named),

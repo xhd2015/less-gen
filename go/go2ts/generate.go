@@ -36,6 +36,9 @@ func Generate(cfg Config) (string, error) {
 			return "", err
 		}
 	}
+	if b.nameErr != nil {
+		return "", b.nameErr
+	}
 	return b.renderTS(), nil
 }
 

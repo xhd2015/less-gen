@@ -62,9 +62,13 @@ func GenerateContract(cfg Config) (string, error) {
 		return "", err
 	}
 	b := newBuilder(cfg, loaded)
+	b.reserveTypeNames("ApiContract", "ApiRoute", "ApiRequest", "ApiResponse")
 	routes, err := collectContractRoutes(loaded, b, bindable, transparent, handlerFunc)
 	if err != nil {
 		return "", err
+	}
+	if b.nameErr != nil {
+		return "", b.nameErr
 	}
 	code := b.renderTS()
 	if !strings.HasSuffix(code, "\n") {
