@@ -140,3 +140,26 @@ type Present struct{}
 		t.Fatalf("expected missing type error, got %v", err)
 	}
 }
+
+func TestGenerateFlattensUnexportedEmbeddedStruct(t *testing.T) {
+	out := generateFixture(t, `package fixture
+
+type inner struct {
+	Visible string `+"`json:\"visible\"`"+`
+	hidden  string
+}
+
+type Outer struct {
+	inner
+	Name string `+"`json:\"name\"`"+`
+}
+`, "Outer")
+	for _, want := range []string{"visible: string;", "name: string;"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("generated TS missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "hidden") {
+		t.Fatalf("unexported field leaked:\n%s", out)
+	}
+}

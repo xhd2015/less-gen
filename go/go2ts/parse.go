@@ -317,7 +317,7 @@ func (b *builder) convertStructFields(st *types.Struct) []*Field {
 
 	for i := 0; i < st.NumFields(); i++ {
 		field := st.Field(i)
-		if !field.Exported() {
+		if !field.Exported() && !field.Anonymous() {
 			continue
 		}
 		tag := st.Tag(i)
